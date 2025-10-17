@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.swp
+.env
+venv/
+.env*/
+.vscode/
+.git/
+.gitignore
+Dockerfile*
+**/awscliv2.zip
+**/aws/
+*.db
+
+# Ignore swagger generated caches
+swagger_client/*.egg-info/
+*__pycache__*/

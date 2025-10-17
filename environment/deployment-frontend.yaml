@@ -1,9 +1,10 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: frontend
+  namespace: default
   labels:
     app: frontend
-  name: frontend
 spec:
   replicas: 2
   selector:
@@ -15,24 +16,19 @@ spec:
         app: frontend
     spec:
       containers:
-      - image: python:3.10-slim
-        name: frontend
+      - name: frontend
+        image: 630022771147.dkr.ecr.us-east-1.amazonaws.com/fe:v1.0
         env:
-          - name: API_ENDPOINT
-            value: "http://backend.default.svc.cluster.local"
-          - name: FLASK_APP
-            value: "application.py"
-        command: ["/bin/sh","-c"]
-        args: 
-         - mkdir /app ; 
-           cd /app ;  
-           apt update ; 
-           apt install wget -y curl unzip ;
-           curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" ;
-           unzip awscliv2.zip ;
-           ./aws/install ;
-           aws s3 cp s3://sourcecodebucket-eu-west-2-272506642/DirectoryFrontend.zip . ;
-           unzip DirectoryFrontend.zip ;
-           cd DirectoryFrontend/ ;
-           pip3 install -r requirements.txt ;
-           flask run --host 0.0.0.0 --port 80
+        - name: API_ENDPOINT
+          value: "http://backend-service.default.svc.cluster.local:80"
+        - name: FLASK_APP
+          value: "application.py"
+        ports:
+        - containerPort: 80
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"

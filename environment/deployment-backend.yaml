@@ -1,9 +1,10 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: backend
+  namespace: default
   labels:
     app: backend
-  name: backend
 spec:
   replicas: 2
   selector:
@@ -14,23 +15,19 @@ spec:
       labels:
         app: backend
     spec:
+      serviceAccountName: dynamo-sa
       containers:
-      - image: mcr.microsoft.com/dotnet/sdk:6.0
+      - name: backend
+        image: 630022771147.dkr.ecr.us-east-1.amazonaws.com/be:v1.0
         env:
         - name: ASPNETCORE_URLS
           value: "http://+:80"
-        command: ["/bin/sh","-c"]
-        args: 
-         - mkdir /app ; 
-           cd /app ;
-           apt update ;
-           apt install wget -y curl unzip ;
-           curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" ;
-           unzip awscliv2.zip ;
-           ./aws/install ;
-           aws s3 cp s3://sourcecodebucket-eu-west-2-272506642/DirectoryBackend.zip . ;
-           unzip DirectoryBackend.zip ;
-           cd DirectoryBackend/ ;
-           dotnet run
-        name: backend
-        resources: {}
+        ports:
+        - containerPort: 80
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
