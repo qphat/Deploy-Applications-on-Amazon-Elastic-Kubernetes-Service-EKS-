@@ -1,113 +1,43 @@
 # Lab - Deploy Applications on Amazon Elastic Kubernetes Service (EKS)
 
-This lab demonstrates how to deploy a containerized application on Amazon Elastic Kubernetes Service (EKS) with a microservices architecture consisting of a frontend and backend service.
+This guide deploys the sample application to Amazon EKS using images stored in Amazon ECR and grants the backend pod DynamoDB permissions using IRSA (IAM Roles for Service Accounts).
 
 ## 📋 Overview
 
-This project showcases the deployment of a sample application on AWS EKS with the following components:
-- **Frontend**: Python Flask application
-- **Backend**: .NET Core application
-- **Database**: Amazon DynamoDB
-- **Infrastructure**: EKS cluster with managed node groups
+- **Frontend**: Python Flask
+- **Backend**: .NET 6 (ASP.NET Core)
+- **Database**: Amazon DynamoDB (`Employees` table)
+- **Images**: Built from `src/DirectoryFrontend` and `src/DirectoryBackend`, pushed to ECR
+- **Auth to AWS**: IRSA (pod assumes an IAM role via ServiceAccount)
 
 ![AWS Architecture Diagram](images/k8s-architecture.png)
-
-The application follows a microservices architecture:
-
-```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Frontend      │    │    Backend      │    │   DynamoDB      │
-│   (Flask)       │◄──►│   (.NET Core)   │◄──►│   (Employees)   │
-│   Port: 80      │    │   Port: 80      │    │   Table         │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-         │                       │
-         ▼                       ▼
-┌─────────────────┐    ┌─────────────────┐
-│ LoadBalancer    │    │ ClusterIP       │
-│ Service         │    │ Service         │
-└─────────────────┘    └─────────────────┘
-```
-
-### Components:
-- **EKS Cluster**: `eks-lab-cluster` with Kubernetes version 1.32
-- **Node Group**: `worknodes-1` using t3.medium instances (2-3 nodes)
-- **Frontend Service**: LoadBalancer type exposing port 80
-- **Backend Service**: ClusterIP type for internal communication
-- **DynamoDB Table**: `Employees` table for data storage
 
 ## 📁 Project Structure
 
 ```
-Lab - Deploy Applications on Amazon Elastic Kubernetes Service (EKS)/
-├── README.md                          # This file
-├── detail.sh                          # Main deployment script
-└── images/
-    └── k8s-architecture.png           # Architecture diagram
-└── environment/
-    ├── cluster.yaml                   # EKS cluster configuration
-    ├── deployment-frontend.yaml       # Frontend deployment
-    ├── deployment-backend.yaml        # Backend deployment
-    ├── service-frontend.yaml          # Frontend service
-    └── service-backend.yaml           # Backend service
+.
+├── detail.sh
+├── environment/
+│   ├── cluster.yaml
+│   ├── deployment-frontend.yaml
+│   ├── deployment-backend.yaml
+│   ├── service-frontend.yaml
+│   └── service-backend.yaml
+├── policy/
+│   ├── dynamodb-crud-policy.json
+│   └── trust-policy.json
+└── src/
+    ├── DirectoryBackend/      # .NET 6 API + Dockerfile
+    └── DirectoryFrontend/     # Flask app + Dockerfile
 ```
 
 ## ⚙️ Prerequisites
 
-Before running this lab, ensure you have:
+- AWS CLI v2, kubectl, eksctl, and jq installed
+- An AWS account with permissions for EKS, ECR, IAM, and DynamoDB
+- An existing or new EKS cluster (see `environment/cluster.yaml`)
 
-1. **AWS CLI** configured with appropriate permissions
-2. **eksctl** installed and configured
-3. **kubectl** installed
-4. **jq** installed for JSON parsing
-5. **AWS Account** with permissions to create:
-   - EKS clusters
-   - DynamoDB tables
-   - S3 buckets (for source code)
-   - IAM roles and policies
-
-## 🚀 Quick Start
-
-### 1. Environment Setup
-
-```bash
-# Clone or download this repository
-cd "Lab - Deploy Applications on Amazon Elastic Kubernetes Service (EKS)"
-
-# Make the deployment script executable
-chmod +x detail.sh
-```
-
-### 2. Deploy the Application
-
-Run the main deployment script:
-
-```bash
-./detail.sh
-```
-
-This script will:
-1. Detect your AWS region and account ID
-2. Create the EKS cluster using `cluster.yaml`
-3. Configure kubectl
-4. Create DynamoDB table
-5. Deploy frontend and backend applications
-6. Configure services and load balancers
-
-## 📖 Manual Deployment Steps
-
-If you prefer to deploy manually, follow these steps:
-
-### Step 1: Create EKS Cluster
-
-```bash
-# Set your AWS region
-export AWS_REGION=your-region
-
-# Create the cluster
-eksctl create cluster -f environment/cluster.yaml
-```
-
-### Step 2: Create DynamoDB Table
+## 1) Create the DynamoDB table
 
 ```bash
 aws dynamodb create-table \
@@ -117,104 +47,161 @@ aws dynamodb create-table \
   --provisioned-throughput ReadCapacityUnits=1,WriteCapacityUnits=1
 ```
 
-### Step 3: Deploy Applications
+## 2) Build and push images to ECR
+
+Set variables:
 
 ```bash
-# Deploy frontend
-kubectl apply -f environment/deployment-frontend.yaml
-kubectl apply -f environment/service-frontend.yaml
+export AWS_REGION=eu-west-2                # change as needed
+export ACCOUNT_ID=$(aws sts get-caller-identity --query 'Account' --output text)
+export BACKEND_REPO=directory-backend
+export FRONTEND_REPO=directory-frontend
+export BACKEND_IMAGE=${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${BACKEND_REPO}:v1
+export FRONTEND_IMAGE=${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${FRONTEND_REPO}:v1
+```
 
-# Deploy backend
+Create repositories (idempotent) and login:
+
+```bash
+aws ecr describe-repositories --repository-names ${BACKEND_REPO} --region ${AWS_REGION} >/dev/null 2>&1 || \
+  aws ecr create-repository --repository-name ${BACKEND_REPO} --region ${AWS_REGION} --image-scanning-configuration scanOnPush=true
+
+aws ecr describe-repositories --repository-names ${FRONTEND_REPO} --region ${AWS_REGION} >/dev/null 2>&1 || \
+  aws ecr create-repository --repository-name ${FRONTEND_REPO} --region ${AWS_REGION} --image-scanning-configuration scanOnPush=true
+
+aws ecr get-login-password --region ${AWS_REGION} | \
+  docker login --username AWS --password-stdin ${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com
+```
+
+Build and push:
+
+```bash
+# Backend (.NET 6)
+docker build -t ${BACKEND_IMAGE} src/DirectoryBackend
+docker push ${BACKEND_IMAGE}
+
+# Frontend (Flask)
+docker build -t ${FRONTEND_IMAGE} src/DirectoryFrontend
+docker push ${FRONTEND_IMAGE}
+```
+
+## 3) Configure IRSA (IAM role for ServiceAccount) for DynamoDB access
+
+1. Replace placeholders in `policy/trust-policy.json` with your values:
+   - `ACCOUNT_ID`
+   - `REGION`
+   - `OIDC_ID` (EKS OIDC provider ID)
+   - `system:serviceaccount:default:my-app-sa` is the default namespace/serviceaccount name used below; change if needed.
+
+   Retrieve OIDC provider ID:
+   ```bash
+   export CLUSTER_NAME=$(yq '.metadata.name' environment/cluster.yaml)
+   export OIDC_URL=$(aws eks describe-cluster --name ${CLUSTER_NAME} --region ${AWS_REGION} --query 'cluster.identity.oidc.issuer' --output text)
+   # OIDC_URL looks like: https://oidc.eks.${AWS_REGION}.amazonaws.com/id/XXXXXXXXXXXX
+   export OIDC_ID=${OIDC_URL##*/}
+   echo ${OIDC_ID}
+   ```
+
+2. Create the DynamoDB policy (update region/account/table ARN inside `policy/dynamodb-crud-policy.json` if needed):
+   ```bash
+   aws iam create-policy \
+     --policy-name MyAppDynamoDBPolicy \
+     --policy-document file://policy/dynamodb-crud-policy.json
+   ```
+
+3. Create the IAM role for the ServiceAccount using the trust policy:
+   ```bash
+   aws iam create-role \
+     --role-name my-app-dynamo-role \
+     --assume-role-policy-document file://policy/trust-policy.json
+
+   aws iam attach-role-policy \
+     --role-name my-app-dynamo-role \
+     --policy-arn arn:aws:iam::${ACCOUNT_ID}:policy/MyAppDynamoDBPolicy
+   ```
+
+4. Create the Kubernetes ServiceAccount with the IRSA annotation:
+   ```bash
+   kubectl create serviceaccount my-app-sa
+   kubectl annotate serviceaccount my-app-sa \
+     eks.amazonaws.com/role-arn=arn:aws:iam::${ACCOUNT_ID}:role/my-app-dynamo-role --overwrite
+   ```
+
+## 4) Update Kubernetes manifests to use ECR images and IRSA
+
+Edit your deployments to:
+- Use your ECR image URIs
+- Set `serviceAccountName: my-app-sa` for the backend (so it gets DynamoDB permissions)
+- Remove any S3 download/bootstrap commands (images now contain the app)
+
+Example snippets:
+
+```yaml
+# environment/deployment-backend.yaml
+spec:
+  template:
+    spec:
+      serviceAccountName: my-app-sa
+      containers:
+      - name: backend
+        image: ${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/directory-backend:v1
+        env:
+        - name: ASPNETCORE_URLS
+          value: "http://+:80"
+        ports:
+        - containerPort: 80
+```
+
+```yaml
+# environment/deployment-frontend.yaml
+spec:
+  template:
+    spec:
+      containers:
+      - name: frontend
+        image: ${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/directory-frontend:v1
+        env:
+        - name: API_ENDPOINT
+          value: "http://backend.default.svc.cluster.local"
+        ports:
+        - containerPort: 80
+```
+
+Apply:
+
+```bash
 kubectl apply -f environment/deployment-backend.yaml
 kubectl apply -f environment/service-backend.yaml
+kubectl apply -f environment/deployment-frontend.yaml
+kubectl apply -f environment/service-frontend.yaml
 ```
 
-## 🔍 Verification Commands
-
-### Check Cluster Status
+## 5) Verify
 
 ```bash
-# Verify cluster is running
-eksctl get cluster --region $AWS_REGION
-
-# Check node groups
-eksctl get nodegroup --cluster=eks-lab-cluster --region $AWS_REGION
-```
-
-### Check Application Status
-
-```bash
-# View all deployments, services, and pods
-kubectl get deployment,service,pod --all-namespaces
-
-# Check specific services
-kubectl get service frontend --output wide
-kubectl get service backend --output wide
-
-# View pod logs
-kubectl logs -l app=frontend
+kubectl get deployment,svc,pod -A
 kubectl logs -l app=backend
+kubectl logs -l app=frontend
+
+# Frontend LoadBalancer URL
+kubectl get svc frontend -o wide
 ```
-
-### Check DynamoDB
-
-```bash
-# List DynamoDB tables
-aws dynamodb list-tables --region $AWS_REGION
-```
-
-## 🌐 Accessing the Application
-
-Once deployed, you can access the application:
-
-1. **Frontend**: Use the LoadBalancer URL provided by the frontend service
-2. **Backend**: Accessible internally via `http://backend.default.svc.cluster.local`
-
-To get the frontend URL:
-
-```bash
-kubectl get service frontend
-```
-
-## 🔧 Configuration Details
-
-### Cluster Configuration (`cluster.yaml`)
-- **Cluster Name**: `eks-lab-cluster`
-- **Kubernetes Version**: 1.32
-- **Node Group**: `worknodes-1`
-- **Instance Type**: t3.medium
-- **Node Count**: 2-3 nodes (scalable)
-
-### Frontend Configuration
-- **Image**: python:3.10-slim
-- **Port**: 80
-- **Replicas**: 2
-- **Service Type**: LoadBalancer
-- **Source**: Downloaded from S3 bucket
-
-### Backend Configuration
-- **Image**: mcr.microsoft.com/dotnet/sdk:6.0
-- **Port**: 80
-- **Replicas**: 2
-- **Service Type**: ClusterIP
-- **Source**: Downloaded from S3 bucket
 
 ## 🧹 Cleanup
 
-To clean up all resources:
-
 ```bash
-# Delete the EKS cluster
-eksctl delete cluster --name=eks-lab-cluster --region $AWS_REGION
+# Delete app resources
+kubectl delete -f environment/deployment-frontend.yaml || true
+kubectl delete -f environment/service-frontend.yaml || true
+kubectl delete -f environment/deployment-backend.yaml || true
+kubectl delete -f environment/service-backend.yaml || true
 
-# Delete DynamoDB table
-aws dynamodb delete-table --table-name Employees --region $AWS_REGION
+# Optionally delete DynamoDB table
+aws dynamodb delete-table --table-name Employees --region ${AWS_REGION} || true
 ```
 
-## 📝 Notes
+## Notes
 
-- The applications download source code from S3 buckets during deployment
-- Frontend communicates with backend via internal Kubernetes DNS
-- Backend connects to DynamoDB for data persistence
-- Service accounts are configured for AWS service access
-- The cluster uses managed node groups for easier scaling and maintenance
+- Images are built from the provided Dockerfiles in `src/*` and pushed to ECR.
+- IRSA is used so that pods can access DynamoDB without long-lived credentials.
+- Consider adding liveness/readiness probes in the deployments for production.

@@ -1,0 +1,13 @@
+bin/
+obj/
+*.user
+*.suo
+*.swp
+*.tmp
+*.log
+.vscode/
+.git/
+.gitignore
+Dockerfile*
+**/awscliv2.zip
+**/aws/

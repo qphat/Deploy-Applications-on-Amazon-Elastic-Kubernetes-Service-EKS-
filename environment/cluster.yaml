@@ -3,7 +3,7 @@ kind: ClusterConfig
 
 metadata:
   name: eks-lab-cluster
-  region: ${AWS_REGION}
+  region: us-east-1
   version: "1.32"
 
 nodeGroups:
@@ -12,4 +12,3 @@ nodeGroups:
     desiredCapacity: 2
     minSize: 1
     maxSize: 3
-    managed: true
